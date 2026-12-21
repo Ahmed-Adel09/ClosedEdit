@@ -1,4 +1,4 @@
-# OpenEdit
+# ClosedEdit
 
 An AI-native video editor: **select the moment, describe the edit, review the result**.
 The application owns frame timing, media processing, previews and exports. Your
@@ -7,6 +7,14 @@ agent owns the creative decisions.
 The editor centers on the preview, timeline, AI instructions, media and export.
 Edits are reversible and survive reopening. Agents inspect bounded timestamped
 frames and transcript ranges instead of repeatedly reading entire videos.
+
+## Origin & Credits
+
+**ClosedEdit** is developed and maintained by **Ahmed Adel** (`@Ahmed-Adel09`).
+
+This project started from a fork of **[AH64-dll/OpenEdit](https://github.com/AH64-dll/OpenEdit)** at commit `c29936e` (preserving the prior MIT-licensed editing core and MCP foundation, along with earlier contributions including Windows render/ingest and audio micro-fade fixes). New architecture, features, skills, and studio extensions built in this repository are © 2026 Ahmed Adel.
+
+Third-party license notices (`MIT`, vendored `MPL-2.0`, and bundled `OFL-1.1` font files) are kept verbatim in `LICENSE`, `open_edit/integrations/diffusion/worker/vendor/LICENSE`, and `open_edit/integrations/diffusion/browser/fonts/OFL.txt`.
 
 ## Download and install
 
