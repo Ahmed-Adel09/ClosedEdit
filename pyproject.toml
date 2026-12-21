@@ -40,6 +40,10 @@ mcp = []  # compatibility alias: MCP is the primary interface
 [project.scripts]
 open_edit = "open_edit.cli:main"
 open-edit-mcp = "open_edit.mcp.server:main"
+closed_edit = "open_edit.cli:main"
+closed-edit-mcp = "open_edit.mcp.server:main"
+open_edit = "open_edit.cli:main"
+open-edit-mcp = "open_edit.mcp.server:main"
 
 [build-system]
 requires = ["hatchling==1.32.4"]
