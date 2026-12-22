@@ -6,6 +6,7 @@ import os
 
 from open_edit.kernel.tool_schemas import TOOL_SCHEMAS
 from open_edit.mcp.skills import mcp_instructions
+from open_edit.skills import format_prompt_catalog
 
 from .. import projects as projects_mod
 
@@ -80,8 +81,12 @@ def _build_system_prompt(state: projects_mod.ProjectState, supports_tools: bool 
         ])
 
     # Schemas already travel in the tools parameter; never duplicate them.
-    return "\n\n".join([
+    sections = [
         _SYSTEM_PREAMBLE,
         state_block,
         "## Available tools\n" + ", ".join(t['name'] for t in TOOL_SCHEMAS),
-    ])
+    ]
+    catalog = format_prompt_catalog()
+    if catalog:
+        sections.append(catalog)
+    return "\n\n".join(sections)

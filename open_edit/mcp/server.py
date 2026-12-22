@@ -16,12 +16,13 @@ from typing import Any
 from open_edit.mcp.adapters import dispatch_mcp_tool, mcp_tool_schemas, result_to_json
 from open_edit.mcp.context import ProjectPathError, resolve_project_path
 from open_edit.mcp.skills import (
-    MCP_SKILL_STEMS,
+    list_mcp_skills,
     load_skill,
     mcp_instructions,
     resource_uri,
     stem_from_uri,
 )
+from open_edit.skills import is_valid_skill_name
 
 
 def _require_mcp():
@@ -126,16 +127,15 @@ def build_server(project_path: Path):
     @server.list_resources()
     async def list_resources() -> list[Any]:
         resources: list[Any] = []
-        for stem in MCP_SKILL_STEMS:
-            try:
-                load_skill(stem)
-            except FileNotFoundError:
-                continue
+        for rec in list_mcp_skills():
+            desc = rec.description or f"Open Edit skill: {rec.name}"
+            if rec.source == "user":
+                desc = f"[user] {desc}"
             resources.append(
                 resource(
-                    uri=resource_uri(stem),
-                    name=stem,
-                    description=f"Open Edit harness skill: {stem}",
+                    uri=resource_uri(rec.name),
+                    name=rec.name,
+                    description=desc,
                     mimeType="text/markdown",
                 )
             )
@@ -156,7 +156,7 @@ def build_server(project_path: Path):
 
     @server.list_prompts()
     async def list_prompts() -> list[Any]:
-        return [
+        prompts = [
             prompt(
                 name="open-edit-playbook",
                 description=(
@@ -197,6 +197,15 @@ def build_server(project_path: Path):
                 ),
             ),
         ]
+        existing_names = {p.name for p in prompts}
+        for rec in list_mcp_skills():
+            if (rec.category == "playbook" or rec.source == "user") and rec.name not in existing_names:
+                desc = rec.description or f"Director playbook: {rec.name}"
+                if rec.source == "user":
+                    desc = f"[user] {desc}"
+                prompts.append(prompt(name=rec.name, description=desc))
+                existing_names.add(rec.name)
+        return prompts
 
     @server.get_prompt()
     async def get_prompt(name: str, arguments: dict | None = None) -> Any:
@@ -211,8 +220,15 @@ def build_server(project_path: Path):
         }
         stem = stem_map.get(name)
         if stem is None:
-            raise ValueError(f"Unknown prompt: {name}")
-        text = load_skill(stem)
+            if not is_valid_skill_name(name):
+                raise ValueError(f"Unknown prompt: {name}")
+            try:
+                text = load_skill(name)
+            except (ValueError, FileNotFoundError) as exc:
+                raise ValueError(f"Unknown prompt: {name}") from exc
+            stem = name
+        else:
+            text = load_skill(stem)
         return get_prompt_result(
             description=f"Open Edit skill: {stem}",
             messages=[
