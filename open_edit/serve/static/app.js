@@ -672,14 +672,412 @@ async function deleteNoteInteractive(note) {
 }
 
 // ----------------------------------------------------------
-// Settings modal — MCP-first (no BYOK / provider config in UI)
+// Settings modal — Universal BYO-Brain Hub
 // ----------------------------------------------------------
+let settingsKeysSummary = {};
+let settingsDiscoveredModels = new Map();
+let currentModelCapabilities = null;
+let currentBaseUrl = '';
+
+function formatContextWindow(tokens) {
+  const n = Number(tokens) || 0;
+  if (!n) return '';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M ctx`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k ctx`;
+  return `${n} ctx`;
+}
+
+function renderCapabilityPills(container, caps) {
+  if (!container) return;
+  container.innerHTML = '';
+  if (!caps || typeof caps !== 'object') return;
+  const items = [
+    { label: caps.supports_vision ? 'Vision' : 'Text only', on: !!caps.supports_vision },
+    { label: caps.supports_native_video ? 'Native Video' : 'Frame/Metadata', on: !!caps.supports_native_video },
+    { label: caps.supports_tool_use ? 'Tool Use' : 'Chat Only', on: !!caps.supports_tool_use },
+  ];
+  const ctxLabel = formatContextWindow(caps.context_window);
+  if (ctxLabel) items.push({ label: ctxLabel, on: true });
+  for (const item of items) {
+    container.appendChild(
+      el('span', { class: `cap-pill${item.on ? ' cap-pill-on' : ''}` }, [item.label]),
+    );
+  }
+}
+
+function updateTopbarCapBadge(caps) {
+  const badge = $('#llm-cap-badge');
+  if (!badge) return;
+  if (!caps || typeof caps !== 'object') {
+    badge.classList.add('hidden');
+    badge.textContent = '';
+    return;
+  }
+  const bits = [];
+  bits.push(caps.supports_native_video ? 'Video' : (caps.supports_vision ? 'Vision' : 'Text'));
+  const ctx = formatContextWindow(caps.context_window);
+  if (ctx) bits.push(ctx);
+  badge.textContent = bits.join(' · ');
+  badge.title = [
+    `Vision: ${caps.supports_vision ? 'yes' : 'no'}`,
+    `Native video: ${caps.supports_native_video ? 'yes' : 'no'}`,
+    `Tool use: ${caps.supports_tool_use ? 'yes' : 'no'}`,
+    ctx ? `Context window: ${caps.context_window}` : '',
+  ].filter(Boolean).join('\n');
+  badge.classList.remove('hidden');
+}
+
+async function fetchSettingsKeys() {
+  const r = await fetch('/api/settings/keys');
+  if (!r.ok) throw await _extractError(r, 'fetchSettingsKeys');
+  return r.json();
+}
+
+async function putSettingsKeyRequest(provider, key) {
+  const r = await fetch('/api/settings/keys', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider, key }),
+  });
+  if (!r.ok) throw await _extractError(r, 'saveKey');
+  return r.json();
+}
+
+async function postTestConnectionRequest(payload) {
+  const r = await fetch('/api/llm/test-connection', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) throw await _extractError(r, 'testConnection');
+  return r.json();
+}
+
+function _settingsProviderModeLabel(capability) {
+  if (!capability) return '';
+  if (capability.agent_mode === 'openedit_loop') return 'Full editing agent';
+  if (capability.agent_mode === 'native_cli') return 'Native CLI agent';
+  if (capability.agent_mode === 'external_loop') return 'Full editing agent (external)';
+  return 'Chat only';
+}
+
+function populateSettingsProviderSelect(currentProvider) {
+  const sel = $('#settings-provider');
+  if (!sel) return;
+  sel.innerHTML = '';
+  const caps = Array.from(providerCapabilities.values()).sort((a, b) => a.id.localeCompare(b.id));
+  for (const cap of caps) {
+    const opt = document.createElement('option');
+    opt.value = cap.id;
+    opt.textContent = `${cap.label || cap.id} — ${_settingsProviderModeLabel(cap)}`;
+    if (cap.id === currentProvider) opt.selected = true;
+    sel.appendChild(opt);
+  }
+}
+
+function populateSettingsModelControls(provider, models, currentModel) {
+  const sel = $('#settings-model-select');
+  const customGroup = $('#settings-model-custom-group');
+  const customInput = $('#settings-model-custom');
+  const baseUrlGroup = $('#settings-base-url-group');
+  const baseUrlInput = $('#settings-base-url');
+  const cap = providerCapabilities.get(provider);
+
+  const discovered = settingsDiscoveredModels.get(provider) || [];
+  const merged = [];
+  const seen = new Set();
+  for (const m of [...(models || []), ...discovered]) {
+    if (m && !seen.has(m)) {
+      seen.add(m);
+      merged.push(m);
+    }
+  }
+  const activeModel = (currentModel || cap?.default_model || merged[0] || '').trim();
+
+  if (sel) {
+    sel.innerHTML = '';
+    if (merged.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = activeModel;
+      opt.textContent = activeModel || '—';
+      opt.selected = true;
+      sel.appendChild(opt);
+    } else {
+      let found = false;
+      for (const m of merged) {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = m;
+        if (m === activeModel) {
+          opt.selected = true;
+          found = true;
+        }
+        sel.appendChild(opt);
+      }
+      if (!found && activeModel) {
+        const opt = document.createElement('option');
+        opt.value = activeModel;
+        opt.textContent = `${activeModel} (custom)`;
+        opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+  }
+
+  const allowCustomModel = cap ? cap.supports_custom_model !== false : true;
+  if (customGroup) customGroup.classList.toggle('hidden', !allowCustomModel);
+  if (customInput) {
+    customInput.value = activeModel;
+    customInput.disabled = !allowCustomModel;
+  }
+
+  // Prevent base_url bleed: only show and populate base_url for providers
+  // that explicitly support a custom endpoint (Ollama, Custom OpenAI-Compatible).
+  const allowCustomUrl = !!cap?.supports_custom_base_url;
+  if (baseUrlGroup) baseUrlGroup.classList.toggle('hidden', !allowCustomUrl);
+  if (baseUrlInput) {
+    baseUrlInput.disabled = !allowCustomUrl;
+    baseUrlInput.placeholder = cap?.default_base_url || 'http://localhost:11434/v1';
+    baseUrlInput.value = allowCustomUrl
+      ? ((provider === (llmProviderSelect?.value || '') && currentBaseUrl) || cap?.default_base_url || '')
+      : '';
+  }
+}
+
+function renderSettingsKeysList() {
+  const list = $('#settings-keys-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const sdkProviders = Array.from(providerCapabilities.values())
+    .filter((p) => p.transport === 'sdk')
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  if (!sdkProviders.length) {
+    list.appendChild(el('p', { class: 'muted small' }, ['No configurable SDK providers found.']));
+    return;
+  }
+
+  for (const spec of sdkProviders) {
+    const info = settingsKeysSummary[spec.id] || { has_key: false, masked_key: '', source: 'none' };
+    let statusText = 'Not set';
+    if (info.has_key) {
+      statusText = `${info.masked_key} · ${info.source}`;
+    } else if (!spec.requires_api_key) {
+      statusText = 'Optional (no API key required)';
+    }
+
+    const input = el('input', {
+      type: 'password',
+      class: 'text-input',
+      'data-key-provider': spec.id,
+      placeholder: info.has_key
+        ? 'Enter new key to replace…'
+        : (spec.requires_api_key ? `Paste ${(spec.env_keys && spec.env_keys[0]) || 'API key'}…` : 'Optional API key…'),
+      autocomplete: 'off',
+    });
+
+    const saveBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-xs' }, ['Save']);
+    saveBtn.addEventListener('click', async () => {
+      const val = input.value.trim();
+      if (!val) {
+        showToast('Enter a key first (or click Clear to remove a saved key).', 'warn');
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        const res = await putSettingsKeyRequest(spec.id, val);
+        settingsKeysSummary = res.keys || settingsKeysSummary;
+        input.value = '';
+        renderSettingsKeysList();
+        showToast(`Saved API key for ${spec.label}`, 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    const actions = [saveBtn];
+    if (info.has_key && String(info.source || '').startsWith('settings')) {
+      const clearBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-xs' }, ['Clear']);
+      clearBtn.addEventListener('click', async () => {
+        clearBtn.disabled = true;
+        try {
+          const res = await putSettingsKeyRequest(spec.id, '');
+          settingsKeysSummary = res.keys || settingsKeysSummary;
+          renderSettingsKeysList();
+          showToast(`Cleared saved key for ${spec.label}`, 'info');
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          clearBtn.disabled = false;
+        }
+      });
+      actions.push(clearBtn);
+    }
+
+    const row = el('div', { class: 'settings-key-row' }, [
+      el('div', { class: 'settings-key-meta' }, [
+        el('span', { class: 'settings-key-title' }, [spec.label || spec.id]),
+        el('span', { class: 'settings-key-status' }, [statusText]),
+      ]),
+      input,
+      el('div', { class: 'settings-key-actions' }, actions),
+    ]);
+    list.appendChild(row);
+  }
+}
+
+function setSettingsTestStatus(kind, message) {
+  const box = $('#settings-test-status');
+  if (!box) return;
+  if (!message) {
+    box.className = 'settings-test-status hidden';
+    box.textContent = '';
+    return;
+  }
+  box.className = `settings-test-status${kind ? ' ' + kind : ''}`;
+  box.textContent = message;
+}
+
 async function openSettingsModal() {
+  setSettingsTestStatus('', '');
   showModal('modal-settings');
+  if (state.reviewOnly) return;
+
+  try {
+    if (state.currentProjectId && providerCapabilities.size === 0) {
+      await loadLLMConfig();
+    }
+    const keys = await fetchSettingsKeys();
+    settingsKeysSummary = keys || {};
+  } catch (err) {
+    showToast(`Could not load settings: ${err.message}`, 'warn');
+  }
+
+  const activeProvider = llmProviderSelect?.value || Array.from(providerCapabilities.keys())[0] || 'anthropic';
+  const activeModel = llmModelSelect?.value || providerCapabilities.get(activeProvider)?.default_model || '';
+  populateSettingsProviderSelect(activeProvider);
+  const models = await fetchProviderModels(activeProvider);
+  populateSettingsModelControls(activeProvider, models, activeModel);
+  renderCapabilityPills($('#settings-model-caps'), currentModelCapabilities);
+  renderSettingsKeysList();
+}
+
+async function handleSettingsProviderChange() {
+  const sel = $('#settings-provider');
+  if (!sel) return;
+  const provider = sel.value;
+  setSettingsTestStatus('', '');
+  const models = await fetchProviderModels(provider);
+  const cap = providerCapabilities.get(provider);
+  const defaultModel = cap?.default_model || models[0] || '';
+  populateSettingsModelControls(provider, models, defaultModel);
+  renderCapabilityPills($('#settings-model-caps'), null);
+}
+
+async function saveSettingsBrain() {
+  const provider = $('#settings-provider')?.value || '';
+  const customInput = $('#settings-model-custom');
+  const modelSelect = $('#settings-model-select');
+  const cap = providerCapabilities.get(provider);
+  const model = ((cap && cap.supports_custom_model !== false ? customInput?.value : '') || modelSelect?.value || '').trim();
+  const baseUrl = cap?.supports_custom_base_url ? ($('#settings-base-url')?.value || '').trim() : '';
+
+  if (!provider) {
+    showToast('Select a provider first.', 'error');
+    return;
+  }
+  if (!model) {
+    showToast('Enter or select a model ID.', 'error');
+    return;
+  }
+  if (!state.currentProjectId) {
+    showToast('Select or create a project before saving its active brain.', 'warn');
+    return;
+  }
+  const btn = $('#btn-save-brain');
+  if (btn) btn.disabled = true;
+  try {
+    await saveLLMConfig(provider, model, baseUrl);
+    renderCapabilityPills($('#settings-model-caps'), currentModelCapabilities);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function testSettingsConnection() {
+  const provider = $('#settings-provider')?.value || '';
+  if (!provider) {
+    setSettingsTestStatus('error', 'Select a provider first.');
+    return;
+  }
+  const cap = providerCapabilities.get(provider);
+  const customModel = ($('#settings-model-custom')?.value || '').trim();
+  const selectedModel = ($('#settings-model-select')?.value || '').trim();
+  const model = (cap && cap.supports_custom_model !== false ? customModel : '') || selectedModel || cap?.default_model || '';
+  const baseUrl = cap?.supports_custom_base_url ? ($('#settings-base-url')?.value || '').trim() : null;
+  const unsavedKeyInput = $(`input[data-key-provider="${provider}"]`);
+  const unsavedKey = unsavedKeyInput ? unsavedKeyInput.value.trim() : '';
+
+  const btn = $('#btn-test-connection');
+  if (btn) btn.disabled = true;
+  setSettingsTestStatus('', `Testing connection to ${cap?.label || provider}…`);
+
+  try {
+    const payload = {
+      provider,
+      model: model || null,
+      project_id: state.currentProjectId || null,
+    };
+    if (baseUrl) payload.base_url = baseUrl;
+    if (unsavedKey) payload.api_key = unsavedKey;
+
+    const res = await postTestConnectionRequest(payload);
+    if (res.capabilities) {
+      renderCapabilityPills($('#settings-model-caps'), res.capabilities);
+    }
+    if (Array.isArray(res.discovered_models) && res.discovered_models.length > 0) {
+      settingsDiscoveredModels.set(provider, res.discovered_models);
+      const existing = await fetchProviderModels(provider);
+      populateSettingsModelControls(provider, existing, model || res.discovered_models[0]);
+    }
+    const latency = typeof res.latency_ms === 'number' ? ` (${res.latency_ms} ms)` : '';
+    setSettingsTestStatus(res.ok ? 'ok' : 'error', `${res.message || (res.ok ? 'Connected' : 'Connection failed')}${latency}`);
+  } catch (err) {
+    setSettingsTestStatus('error', err.message || 'Connection test failed');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function saveSettingsKeys() {
-  showToast('API keys are not configured in this UI — use your MCP harness.', 'info');
+  if (state.reviewOnly) {
+    showToast('API keys are not configured in review-only MCP mode.', 'info');
+    return;
+  }
+  const inputs = $$('input[data-key-provider]');
+  let savedCount = 0;
+  for (const input of inputs) {
+    const provider = input.getAttribute('data-key-provider');
+    const val = (input.value || '').trim();
+    if (!provider || !val) continue;
+    try {
+      const res = await putSettingsKeyRequest(provider, val);
+      settingsKeysSummary = res.keys || settingsKeysSummary;
+      input.value = '';
+      savedCount += 1;
+    } catch (err) {
+      showToast(`Failed saving ${provider}: ${err.message}`, 'error');
+      return;
+    }
+  }
+  if (savedCount > 0) {
+    renderSettingsKeysList();
+    showToast(`Saved ${savedCount} API key${savedCount === 1 ? '' : 's'}`, 'success');
+  } else {
+    showToast('No new API keys entered.', 'info');
+  }
 }
 
 // ----------------------------------------------------------
@@ -714,7 +1112,7 @@ const COMMANDS = [
   { id: 'refresh-projects', title: 'Refresh Projects List', icon: 'refresh', action: () => refreshProjects() },
   { id: 'render-proxy', title: 'Render review artifact (640×360)', icon: 'film', action: () => triggerRender('proxy') },
   { id: 'render-final', title: 'Export video…', icon: 'video', action: () => triggerRender('final') },
-  { id: 'open-settings', title: 'About MCP (no API keys in UI)', icon: 'settings', action: () => openSettingsModal() },
+  { id: 'open-settings', title: 'Brain & Provider Settings', icon: 'settings', action: () => openSettingsModal() },
   { id: 'toggle-theme', title: 'Toggle Light / Dark Mode', icon: 'moon', action: () => toggleTheme() },
   { id: 'upload-assets', title: 'Upload Media Files', icon: 'upload', action: () => $('#file-input')?.click() },
 ];
@@ -1204,6 +1602,13 @@ function bindEvents() {
   $('#btn-show-notes').addEventListener('click', openNotesModal);
   $('#btn-settings')?.addEventListener('click', openSettingsModal);
   $('#btn-save-settings-keys')?.addEventListener('click', saveSettingsKeys);
+  $('#btn-save-brain')?.addEventListener('click', saveSettingsBrain);
+  $('#btn-test-connection')?.addEventListener('click', testSettingsConnection);
+  $('#settings-provider')?.addEventListener('change', handleSettingsProviderChange);
+  $('#settings-model-select')?.addEventListener('change', (e) => {
+    const customInput = $('#settings-model-custom');
+    if (customInput && e.target.value) customInput.value = e.target.value;
+  });
   $('#btn-toggle-theme')?.addEventListener('click', toggleTheme);
   $('#btn-cmd-k')?.addEventListener('click', openCmdPalette);
 
@@ -1333,17 +1738,22 @@ async function fetchLLMConfig(projectId) {
   return r.json();
 }
 
-async function putLLMConfigRequest(projectId, provider, model) {
+async function putLLMConfigRequest(projectId, provider, model, baseUrl = null) {
+  const body = { provider, model };
+  const cap = providerCapabilities.get(provider);
+  if (cap?.supports_custom_base_url && baseUrl != null) {
+    body.base_url = baseUrl;
+  }
   const r = await fetch(`/api/projects/${encodeURIComponent(projectId)}/llm-config`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider, model }),
+    body: JSON.stringify(body),
   });
   if (!r.ok) {
     let msg = `HTTP ${r.status}`;
     try {
-      const body = await r.json();
-      msg = body.error || body.detail || msg;
+      const payload = await r.json();
+      msg = payload.error || payload.detail || msg;
     } catch { /* ignore */ }
     throw new Error(msg);
   }
@@ -1364,10 +1774,13 @@ export async function loadLLMConfig() {
     // refreshRendersList and the edit-graph poll).
     if (projectId !== state.currentProjectId) return;
     providerCapabilities = new Map((cfg.provider_capabilities || []).map(p => [p.id, p]));
+    currentBaseUrl = cfg.base_url || '';
+    currentModelCapabilities = cfg.model_capabilities || null;
     populateProviderDropdown(cfg.available_providers, cfg.provider);
-    populateModelDropdown(cfg.available_models, cfg.model);
+    populateModelDropdown(cfg.available_models, cfg.model, cfg.provider);
     if (llmProviderSelect) llmProviderSelect.disabled = false;
     if (llmModelSelect) llmModelSelect.disabled = false;
+    updateTopbarCapBadge(currentModelCapabilities);
     updateToolsWarning(cfg.provider);
   } catch (err) {
     if (projectId !== state.currentProjectId) return;
@@ -1384,45 +1797,60 @@ function populateProviderDropdown(providers, current) {
     const opt = document.createElement('option');
     opt.value = p;
     const capability = providerCapabilities.get(p);
-    const modeLabel = capability?.agent_mode === 'openedit_loop'
-      ? 'Full editing agent'
-      : capability?.agent_mode === 'external_loop'
-        ? 'Full editing agent (external)'
-        : 'Chat only';
+    const modeLabel = _settingsProviderModeLabel(capability) || 'Chat only';
     opt.textContent = `${capability?.label || p} — ${modeLabel}`;
     if (p === current) opt.selected = true;
     llmProviderSelect.appendChild(opt);
   }
 }
 
-function populateModelDropdown(models, current) {
+function populateModelDropdown(models, current, provider = '') {
   if (!llmModelSelect) return;
   llmModelSelect.innerHTML = '';
-  if (!models || models.length === 0) {
+  const activeProvider = provider || llmProviderSelect?.value || '';
+  const capability = providerCapabilities.get(activeProvider);
+  const discovered = settingsDiscoveredModels.get(activeProvider) || [];
+  const merged = [];
+  const seen = new Set();
+  for (const m of [...(models || []), ...discovered]) {
+    if (m && !seen.has(m)) {
+      seen.add(m);
+      merged.push(m);
+    }
+  }
+
+  if (merged.length === 0) {
     const opt = document.createElement('option');
     opt.value = current || 'default';
     opt.textContent = current || 'default';
     opt.selected = true;
     llmModelSelect.appendChild(opt);
-    return;
-  }
-  let selectedFound = false;
-  for (const m of models) {
-    const opt = document.createElement('option');
-    opt.value = m;
-    opt.textContent = m;
-    if (m === current) {
-      opt.selected = true;
-      selectedFound = true;
+  } else {
+    let selectedFound = false;
+    for (const m of merged) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      if (m === current) {
+        opt.selected = true;
+        selectedFound = true;
+      }
+      llmModelSelect.appendChild(opt);
     }
-    llmModelSelect.appendChild(opt);
+    if (!selectedFound && current) {
+      const opt = document.createElement('option');
+      opt.value = current;
+      opt.textContent = current;
+      opt.selected = true;
+      llmModelSelect.appendChild(opt);
+    }
   }
-  if (!selectedFound && current) {
-    const opt = document.createElement('option');
-    opt.value = current;
-    opt.textContent = current;
-    opt.selected = true;
-    llmModelSelect.appendChild(opt);
+
+  if (capability?.supports_custom_model) {
+    const customOpt = document.createElement('option');
+    customOpt.value = '__custom__';
+    customOpt.textContent = 'Custom model ID…';
+    llmModelSelect.appendChild(customOpt);
   }
 }
 
@@ -1436,14 +1864,17 @@ function updateToolsWarning(provider) {
   refreshSendGate();
 }
 
-async function saveLLMConfig(provider, model) {
+async function saveLLMConfig(provider, model, baseUrl = null) {
   const projectId = state.currentProjectId;
   if (!projectId) return;
   try {
-    const cfg = await putLLMConfigRequest(projectId, provider, model);
+    const cfg = await putLLMConfigRequest(projectId, provider, model, baseUrl);
     providerCapabilities = new Map((cfg.provider_capabilities || []).map(p => [p.id, p]));
+    currentBaseUrl = cfg.base_url || '';
+    currentModelCapabilities = cfg.model_capabilities || null;
     populateProviderDropdown(cfg.available_providers, cfg.provider);
-    populateModelDropdown(cfg.available_models, cfg.model);
+    populateModelDropdown(cfg.available_models, cfg.model, cfg.provider);
+    updateTopbarCapBadge(currentModelCapabilities);
     updateToolsWarning(cfg.provider);
     showToast(`LLM set to ${cfg.provider} / ${cfg.model}`, 'success');
     connectWS();
@@ -1456,13 +1887,16 @@ async function saveLLMConfig(provider, model) {
 if (llmProviderSelect) {
   llmProviderSelect.addEventListener('change', async () => {
     const provider = llmProviderSelect.value;
+    const cap = providerCapabilities.get(provider);
     const models = await fetchProviderModels(provider);
-    const firstModel = (models && models.length > 0) ? models[0] : '';
+    const firstModel = cap?.default_model || ((models && models.length > 0) ? models[0] : '');
     if (!firstModel) {
       showToast(`No models available for ${provider}`, 'warn');
       return;
     }
-    await saveLLMConfig(provider, firstModel);
+    // Switching provider resets base_url unless the target provider supports
+    // custom endpoints (backend also enforces this to prevent base_url bleed).
+    await saveLLMConfig(provider, firstModel, cap?.supports_custom_base_url ? (cap.default_base_url || '') : null);
     await loadLLMConfig();
   });
 }
@@ -1470,8 +1904,17 @@ if (llmProviderSelect) {
 if (llmModelSelect) {
   llmModelSelect.addEventListener('change', async () => {
     const provider = llmProviderSelect ? llmProviderSelect.value : '';
-    const model = llmModelSelect.value;
-    await saveLLMConfig(provider, model);
+    let model = llmModelSelect.value;
+    if (model === '__custom__') {
+      const entered = prompt(`Enter custom model ID for ${provider}:`, '');
+      if (!entered || !entered.trim()) {
+        await loadLLMConfig();
+        return;
+      }
+      model = entered.trim();
+    }
+    const cap = providerCapabilities.get(provider);
+    await saveLLMConfig(provider, model, cap?.supports_custom_base_url ? currentBaseUrl : null);
   });
 }
 
@@ -1495,7 +1938,10 @@ async function boot() {
   } catch {
     state.reviewOnly = true;
   }
-  if (!state.reviewOnly) await loadAgentExtension();
+  if (!state.reviewOnly) {
+    $$('.agent-only').forEach((node) => { node.hidden = false; });
+    await loadAgentExtension();
+  }
   // Mode badge: announce the real running mode instead of the static
   // default text (data-review-label / data-agent-label live in the
   // index.html markup). Presentation-only.

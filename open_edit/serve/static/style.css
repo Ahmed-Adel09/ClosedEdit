@@ -3767,8 +3767,101 @@ body.has-timeline main.layout {
 }
 .preview-empty:not([hidden]):not(.hidden):empty { display: none !important; }
 
-.topbar-provider,
-#btn-settings { display: none !important; }
+body.review-only-mode .topbar-provider,
+body.review-only-mode #btn-settings { display: none !important; }
+
+.llm-cap-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--oe-line-strong, var(--border));
+  background: var(--oe-surface, var(--bg-elev));
+  color: var(--oe-ink-muted, var(--text-muted));
+  font: 500 10px/1.2 var(--font-mono, ui-monospace, monospace);
+  white-space: nowrap;
+}
+.settings-brain-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.settings-span-2 { grid-column: 1 / -1; }
+.settings-cap-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.cap-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--oe-line-strong, var(--border));
+  font: 500 11px/1.2 var(--font-mono, ui-monospace, monospace);
+  color: var(--oe-ink-muted, var(--text-muted));
+  background: var(--oe-bg, var(--bg-elev));
+}
+.cap-pill-on {
+  border-color: color-mix(in oklab, var(--oe-accent, #2779c3) 65%, transparent);
+  color: var(--oe-ink, var(--text));
+  background: color-mix(in oklab, var(--oe-accent, #2779c3) 14%, transparent);
+}
+.settings-test-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.settings-test-status {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--oe-line-strong, var(--border));
+  background: var(--oe-bg, var(--bg-elev));
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.settings-test-status.ok {
+  border-color: #2f8a60;
+  color: #8ee0b5;
+}
+.settings-test-status.error {
+  border-color: #c94a4a;
+  color: #ffb0b0;
+}
+.settings-key-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.settings-key-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.settings-key-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--oe-ink, var(--text));
+}
+.settings-key-status {
+  font: 11px/1.3 var(--font-mono, ui-monospace, monospace);
+  color: var(--oe-ink-muted, var(--text-muted));
+}
+.settings-key-actions {
+  display: flex;
+  gap: 4px;
+}
+.settings-mcp-note { margin-bottom: 0; }
+@media (max-width: 640px) {
+  .settings-brain-grid,
+  .settings-key-row { grid-template-columns: 1fr; }
+}
 
 .note-actions {
   display: flex;

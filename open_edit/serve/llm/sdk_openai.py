@@ -1,4 +1,8 @@
-"""OpenAI SDK streaming provider (optional; minimal but functional)."""
+"""OpenAI & OpenAI-compatible SDK streaming provider.
+
+Powers canonical OpenAI as well as OpenAI-compatible endpoints (Google
+Gemini, OpenRouter, DeepSeek, Local Ollama, and Custom OpenAI-Compatible).
+"""
 from __future__ import annotations
 
 import json
@@ -7,7 +11,7 @@ from typing import Any
 
 from .. import cost as cost_mod
 from .events import StreamEvent
-from .keys import _api_key, _model
+from .keys import _api_key, _base_url, _model
 
 
 def _image_provenance() -> str:
@@ -48,44 +52,15 @@ def _append_image_user_message(
     oai_messages.append({"role": "user", "content": parts})
 
 
-async def _stream_openai(
-    messages: list[dict[str, Any]],
-    tools: list[dict[str, Any]],
-    system: str,
-    model: str | None = None,
-) -> AsyncIterator[StreamEvent]:
-    """OpenAI-compatible streaming.
-
-    Converts the Anthropic-style ``tools`` spec to OpenAI's function-calling
-    format on the fly. Only the subset of features Open Edit uses is
-    implemented.
-    """
-    import openai  # type: ignore
-
-    client = openai.AsyncOpenAI(api_key=_api_key("openai"))
-
-    # Convert messages: internal blocks -> OpenAI chat-completions shapes.
-    #
-    # Wire rules (openai>=3.27 typing):
-    # - tool calls live on the assistant message's top-level ``tool_calls``
-    #   field, in encounter order — never inside ``content``.
-    # - every tool call is answered by its own top-level ``{"role": "tool",
-    #   "tool_call_id", "content": <str>}`` message, in the same id order;
-    #   tool content is passed through verbatim (our history already stores
-    #   the serialized JSON text — never re-serialized again).
-    # - ``ChatCompletionToolMessageParam`` content allows only text, so
-    #   verification frames ride in ONE trailing ``role: "user"`` image
-    #   message after ALL outstanding tool_call_ids are answered, with a
-    #   provenance text naming the render they belong to.
+def _convert_messages_for_openai(
+    messages: list[dict[str, Any]], system: str,
+) -> list[dict[str, Any]]:
+    """Convert internal Anthropic-style blocks to OpenAI chat-completions shapes."""
     oai_messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
-    # Frames deferred from an inner tool_result wait for every tool call of
-    # the current assistant group to be answered before they are emitted.
     deferred_images: list[dict[str, Any]] = []
     outstanding: set[str] = set()
 
     def _flush_images() -> None:
-        # A user-image message may be inserted only when every tool call of
-        # the current assistant group has been answered (ordering contract).
         if deferred_images and not outstanding:
             _append_image_user_message(oai_messages, deferred_images.copy())
             deferred_images.clear()
@@ -144,7 +119,6 @@ async def _stream_openai(
                 elif btype == "image":
                     images.append(block)
 
-
             if tool_calls:
                 assistant_msg: dict[str, Any] = {"role": "assistant", "tool_calls": tool_calls}
                 if text_parts:
@@ -161,10 +135,6 @@ async def _stream_openai(
                     deferred_images.extend(images)
                 parts = list(text_parts)
                 if tool_results:
-                    # Tool results that arrived on a message without carrying
-                    # tool_use blocks (e.g. provider-supplied results replayed
-                    # from history). Emit them as top-level tool messages,
-                    # keyed by their saved tool_use_id.
                     for result in tool_results:
                         oai_messages.append({"role": "tool", **result})
                         outstanding.discard(result["tool_call_id"])
@@ -175,8 +145,45 @@ async def _stream_openai(
                         oai_messages.append({"role": role or "user", "content": parts})
                         _flush_images()
     _flush_images()
+    return oai_messages
 
-    # Convert tool specs: Anthropic -> OpenAI
+
+async def _stream_openai_compatible(
+    provider_name: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    system: str,
+    model: str | None = None,
+    base_url: str | None = None,
+) -> AsyncIterator[StreamEvent]:
+    """OpenAI-compatible streaming for any registered OpenAI-format provider."""
+    from ..providers import PROVIDERS
+
+    spec = PROVIDERS.get(provider_name)
+    # Check API key before importing openai so missing-key errors surface
+    # clearly instead of being shadowed by an ImportError.
+    resolved_key = _api_key(provider_name)
+    if not resolved_key:
+        # The OpenAI Python SDK requires a non-empty api_key string even for
+        # keyless local endpoints like Ollama or LM Studio.
+        resolved_key = "ollama" if provider_name == "ollama" else "not-needed"
+
+    import openai  # type: ignore
+
+    client_kwargs: dict[str, Any] = {"api_key": resolved_key}
+    if provider_name != "openai":
+        resolved_base = _base_url(
+            provider_name,
+            override=base_url if (spec and spec.supports_custom_base_url) else None,
+        )
+        if resolved_base:
+            client_kwargs["base_url"] = resolved_base
+    if spec and spec.default_headers:
+        client_kwargs["default_headers"] = dict(spec.default_headers)
+
+    client = openai.AsyncOpenAI(**client_kwargs)
+
+    oai_messages = _convert_messages_for_openai(messages, system)
     oai_tools = [
         {
             "type": "function",
@@ -189,23 +196,31 @@ async def _stream_openai(
         for t in tools
     ]
 
-    stream = await client.chat.completions.create(
-        model=model or _model(),
-        messages=oai_messages,
-        tools=oai_tools or None,
-        stream=True,
-        # The API only delivers a usage chunk when explicitly requested;
-        # it arrives as a terminal chunk with an empty choices array.
-        stream_options={"include_usage": True},
-    )
+    active_model = model or (spec.default_model if spec else "") or _model()
+    create_kwargs: dict[str, Any] = {
+        "model": active_model,
+        "messages": oai_messages,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if oai_tools:
+        create_kwargs["tools"] = oai_tools
+    elif provider_name == "openai":
+        create_kwargs["tools"] = None
 
-    # Accumulate tool calls by index, emit each when the tool_call finishes.
+    try:
+        stream = await client.chat.completions.create(**create_kwargs)
+    except Exception as exc:
+        # Some older local OpenAI-compatible servers reject ``stream_options``.
+        err_low = str(exc).lower()
+        if provider_name != "openai" and ("stream_options" in err_low or "include_usage" in err_low):
+            create_kwargs.pop("stream_options", None)
+            stream = await client.chat.completions.create(**create_kwargs)
+        else:
+            raise
+
     pending_tools: dict[int, dict[str, Any]] = {}
     finish_reason = "stop"
-    # v1.4 P1-3: the API delivers usage on a terminal chunk whose
-    # ``choices`` is empty (with ``stream_options.include_usage``).
-    # Capture the usage BEFORE the empty-choices skip below, then emit
-    # it as a ``usage`` event after the loop.
     last_usage: Any = None
 
     async for chunk in stream:
@@ -237,7 +252,6 @@ async def _stream_openai(
         if choice.finish_reason:
             finish_reason = choice.finish_reason
 
-    # Emit accumulated tool calls
     for idx in sorted(pending_tools.keys()):
         tool = pending_tools[idx]
         try:
@@ -251,11 +265,8 @@ async def _stream_openai(
             "input": parsed,
         }
 
-    # v1.4 P1-3: emit a ``usage`` event if the SDK gave us usage
-    # data. The cost math happens here (against pricing.json) so
-    # the agent loop can just aggregate per-call costs.
     if last_usage is not None:
-        usage_dict = {
+        usage_dict: dict[str, Any] = {
             "prompt_tokens": int(getattr(last_usage, "prompt_tokens", 0) or 0),
             "completion_tokens": int(getattr(last_usage, "completion_tokens", 0) or 0),
         }
@@ -264,12 +275,14 @@ async def _stream_openai(
             usage_dict["prompt_tokens_details"] = {
                 "cached_tokens": int(getattr(details, "cached_tokens", 0) or 0),
             }
-        cost_result = cost_mod.compute_openai_cost(usage_dict, model or _model())
+        cost_result = cost_mod.compute_openai_cost(
+            usage_dict, active_model, provider=provider_name,
+        )
         if cost_result is None:
             yield {
                 "type": "usage",
                 "source": "unavailable",
-                "tokens": sum(v for k, v in usage_dict.items() if isinstance(v, int)),
+                "tokens": sum(v for v in usage_dict.values() if isinstance(v, int)),
                 "cost_usd": 0.0,
                 "usage": usage_dict,
             }
@@ -283,7 +296,6 @@ async def _stream_openai(
                 "usage": usage_dict,
             }
 
-    # Map OpenAI finish_reason -> Anthropic-style stop_reason
     stop_map = {
         "stop": "end_turn",
         "tool_calls": "tool_use",
@@ -291,3 +303,16 @@ async def _stream_openai(
         "function_call": "tool_use",
     }
     yield {"type": "done", "stop_reason": stop_map.get(finish_reason, "end_turn")}
+
+
+async def _stream_openai(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    system: str,
+    model: str | None = None,
+) -> AsyncIterator[StreamEvent]:
+    """OpenAI SDK streaming entry point."""
+    async for ev in _stream_openai_compatible(
+        "openai", messages, tools, system, model=model,
+    ):
+        yield ev

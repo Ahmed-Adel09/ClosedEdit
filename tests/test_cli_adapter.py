@@ -27,7 +27,18 @@ def test_get_adapter_unknown_raises_for_arbitrary() -> None:
 
 def test_list_adapters_includes_all_providers() -> None:
     names = sorted(list_adapters())
-    assert names == ["anthropic", "antigravity", "jcode", "openai", "opencode"]
+    assert names == [
+        "anthropic",
+        "antigravity",
+        "deepseek",
+        "gemini",
+        "jcode",
+        "ollama",
+        "openai",
+        "openai_compatible",
+        "opencode",
+        "openrouter",
+    ]
 
 
 

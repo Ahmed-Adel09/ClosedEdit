@@ -175,8 +175,8 @@ async def _maybe_verify_render(
         return events, invalid, None
 
     frames_ts = visual_verify.sample_frames(duration_s, override_count=cfg["frames"])
-    model_id = load_llm_config(project_path).model
-    cap = visual_verify.model_capability(model_id)
+    llm_cfg = load_llm_config(project_path)
+    cap = visual_verify.model_capability(llm_cfg.model, provider=llm_cfg.provider)
     supports_images = bool(cap.get("supports_images", False))
 
     # Bound every sampled timestamp by the start of the last decodable

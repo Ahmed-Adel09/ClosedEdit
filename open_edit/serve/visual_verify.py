@@ -184,55 +184,42 @@ _DEFAULT_CAP = {
 }
 
 
-def model_capability(model_id: str, models_store_path: Path | None = None) -> dict[str, Any]:
-    """Read local capability overrides, then the known provider registry.
+def model_capability(
+    model_id: str,
+    models_store_path: Path | None = None,
+    provider: str | None = None,
+) -> dict[str, Any]:
+    """Read local capability overrides, then the canonical capability registry.
 
     Unknown models remain text-only. Missing or malformed override files must
     not disable verification for a known image-capable SDK model.
     """
-    from .providers import PROVIDERS
+    from .providers import PROVIDERS, _lookup_models_store, resolve_model_capabilities
 
-    fallback = {**_DEFAULT_CAP, "source": "unknown"}
-    for spec in PROVIDERS.values():
-        if model_id in spec.models:
-            images = spec.supports_images and model_id not in spec.text_only_models
-            fallback = {
-                "supports_images": images,
-                "input_modalities": ["text", "image"] if images else ["text"],
-                "max_image_count": 8 if images else 0,
-                "source": "provider_registry",
-            }
-            break
-    if models_store_path is None:
-        models_store_path = Path.home() / ".config" / "open_edit" / "models-store.json"
-    if not models_store_path.exists():
-        return fallback
-    try:
-        data = json.loads(models_store_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return fallback
-    if not isinstance(data, dict):
-        return fallback
-    for _provider, payload in data.items():
-        if not isinstance(payload, dict):
-            continue
-        models = payload.get("models", [])
-        if not isinstance(models, list):
-            continue
-        for model in models:
-            if not isinstance(model, dict):
-                continue
-            if model.get("id") == model_id:
-                inputs = model.get("input", ["text"])
-                if not isinstance(inputs, list) or any(not isinstance(item, str) for item in inputs):
-                    return fallback
-                return {
-                    "supports_images": "image" in inputs,
-                    "input_modalities": list(inputs),
-                    "max_image_count": 8 if "image" in inputs else 0,
-                    "source": "models_store",
-                }
-    return fallback
+    spec = PROVIDERS.get(provider.lower()) if provider else None
+    store_hit = _lookup_models_store(model_id, models_store_path, spec)
+    caps = resolve_model_capabilities(
+        model_id, provider=provider, models_store_path=models_store_path,
+    )
+    if store_hit is not None:
+        input_modalities = store_hit[1]
+    else:
+        input_modalities = ["text"]
+        if caps.supports_vision:
+            input_modalities.append("image")
+        if caps.supports_native_video:
+            input_modalities.append("video")
+    return {
+        "model_id": model_id,
+        "supports_images": caps.supports_vision,
+        "supports_vision": caps.supports_vision,
+        "supports_native_video": caps.supports_native_video,
+        "supports_tool_use": caps.supports_tool_use,
+        "context_window": caps.context_window,
+        "input_modalities": input_modalities,
+        "max_image_count": 8 if caps.supports_vision else 0,
+        "source": caps.source,
+    }
 
 
 # ---------------------------------------------------------------------------

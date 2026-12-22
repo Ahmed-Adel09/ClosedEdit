@@ -1,12 +1,13 @@
-"""Per-project LLM provider + model config (v1.7).
+"""Per-project LLM provider + model config (v1.7+).
 
 Reads ``<project_dir>/.open_edit/config.toml`` to find an ``[llm]`` table:
 
 .. code-block:: toml
 
     [llm]
-    provider = "opencode"
-    model = "opencode-go/minimax-m3"
+    provider = "ollama"
+    model = "qwen2.5-vl"
+    base_url = "http://localhost:11434/v1"
 
     [llm.cli]
     # Adapter-specific overrides; reserved for future use.
@@ -17,13 +18,15 @@ canonical registry.  Do not add a ``ProviderName`` literal here.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .providers import (
     PROVIDERS,
@@ -35,9 +38,23 @@ class LLMConfigError(Exception):
     """Raised when the per-project LLM config is malformed."""
 
 
+def validate_base_url(url: str) -> str:
+    """Validate and normalize an optional HTTP(S) base URL."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            "base_url must be a valid http:// or https:// URL"
+        )
+    return cleaned
+
+
 class LLMConfig(BaseModel):
     provider: str
     model: str
+    base_url: str = ""
     cli: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("provider")
@@ -57,6 +74,21 @@ class LLMConfig(BaseModel):
             raise ValueError("model must be a non-empty string")
         return v.strip()
 
+    @field_validator("base_url")
+    @classmethod
+    def _valid_base_url(cls, v: str) -> str:
+        return validate_base_url(v)
+
+    @model_validator(mode="after")
+    def _clear_disallowed_base_url(self) -> LLMConfig:
+        # Prevent base_url bleed: fixed-endpoint providers (openai, anthropic,
+        # gemini, openrouter, deepseek, CLI adapters) must never inherit a
+        # saved base_url from Ollama or Custom OpenAI-Compatible.
+        spec = PROVIDERS.get(self.provider)
+        if spec is None or not spec.supports_custom_base_url:
+            self.base_url = ""
+        return self
+
 
 def _read_toml(path: Path) -> dict[str, Any]:
     """Read a TOML file. Python 3.11+ has tomllib; 3.13+ deprecated tomli."""
@@ -69,11 +101,11 @@ def _read_toml(path: Path) -> dict[str, Any]:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    """Write text to path atomically via a temp file in the same dir."""
+    """Write UTF-8 text to path atomically via a temp file in the same dir."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".config.toml.", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
@@ -84,16 +116,23 @@ def _atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
+def _toml_str(value: str) -> str:
+    """Encode a Python string as a valid TOML basic string literal."""
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _render_llm_toml(cfg: LLMConfig) -> str:
     """Render the ``[llm]`` table as TOML."""
     lines = ["[llm]"]
-    lines.append(f'provider = "{cfg.provider}"')
-    lines.append(f'model = "{cfg.model}"')
+    lines.append(f"provider = {_toml_str(cfg.provider)}")
+    lines.append(f"model = {_toml_str(cfg.model)}")
+    if cfg.base_url:
+        lines.append(f"base_url = {_toml_str(cfg.base_url)}")
     if cfg.cli:
         lines.append("")
         lines.append("[llm.cli]")
         for k, v in sorted(cfg.cli.items()):
-            lines.append(f'{k} = "{v}"')
+            lines.append(f"{k} = {_toml_str(v)}")
     return "\n".join(lines)
 
 
@@ -145,7 +184,15 @@ def load_llm_config(project_dir: Path) -> LLMConfig:
 
     if file_cfg:
         provider = file_cfg.get("provider") or os.environ.get("OPEN_EDIT_LLM_PROVIDER", "anthropic")
-        model = file_cfg.get("model") or os.environ.get("OPEN_EDIT_LLM_MODEL", "")
+        model = (
+            file_cfg.get("model")
+            or os.environ.get("OPEN_EDIT_LLM_MODEL", "")
+            or provider_default_model(str(provider))
+        )
+        raw_base_url = file_cfg.get("base_url") or ""
+        if not isinstance(raw_base_url, str):
+            raise LLMConfigError("base_url must be a string")
+        base_url = raw_base_url
         cli = file_cfg.get("cli") or {}
         if not isinstance(cli, dict):
             raise LLMConfigError("[llm.cli] must be a table")
@@ -154,10 +201,11 @@ def load_llm_config(project_dir: Path) -> LLMConfig:
         provider = os.environ.get("OPEN_EDIT_LLM_PROVIDER", "anthropic")
         env_model = os.environ.get("OPEN_EDIT_LLM_MODEL", "").strip()
         model = env_model or provider_default_model(provider)
+        base_url = ""
         cli = {}
 
     try:
-        return LLMConfig(provider=provider, model=model, cli=cli)
+        return LLMConfig(provider=provider, model=model, base_url=base_url, cli=cli)
     except Exception as exc:
         raise LLMConfigError(
             f"invalid LLM config: provider={provider!r}, model={model!r}: {exc}"
@@ -174,7 +222,7 @@ def save_llm_config(project_dir: Path, cfg: LLMConfig) -> None:
     preamble = ""
     postamble = ""
     if cfg_path.is_file():
-        existing = cfg_path.read_text()
+        existing = cfg_path.read_text(encoding="utf-8")
         # Parse before modifying.  A malformed configuration may contain
         # valuable unrelated settings, so never turn it into a valid-looking
         # file by overwriting it with just an [llm] table.
