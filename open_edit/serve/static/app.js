@@ -175,7 +175,7 @@ function clearAssetsList() {
   const list = $('#assets-list');
   if (!list) return;
   list.innerHTML = '';
-  list.appendChild(el('div', { class: 'empty-state' }, ['No assets yet.', el('br'), 'Upload one below.']));
+  list.appendChild(el('div', { class: 'empty-state' }, ['No media yet.', el('br'), 'Drop video, audio, or images below.']));
 }
 
 // Clear the source preview and transport when no project is selected so the
@@ -1305,8 +1305,9 @@ function sendText(text) {
 
 function autoGrowInput() {
   const ta = $('#chat-input');
+  if (!ta) return;
   ta.style.height = 'auto';
-  ta.style.height = Math.min(ta.scrollHeight, 140) + 'px';
+  ta.style.height = Math.max(68, Math.min(ta.scrollHeight, 180)) + 'px';
 }
 
 // ----------------------------------------------------------
@@ -1601,6 +1602,13 @@ function bindEvents() {
   // Notes & Settings & Theme & Cmd+K
   $('#btn-show-notes').addEventListener('click', openNotesModal);
   $('#btn-settings')?.addEventListener('click', openSettingsModal);
+  $('#llm-cap-badge')?.addEventListener('click', openSettingsModal);
+  $('#llm-cap-badge')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openSettingsModal();
+    }
+  });
   $('#btn-save-settings-keys')?.addEventListener('click', saveSettingsKeys);
   $('#btn-save-brain')?.addEventListener('click', saveSettingsBrain);
   $('#btn-test-connection')?.addEventListener('click', testSettingsConnection);
@@ -1798,7 +1806,9 @@ function populateProviderDropdown(providers, current) {
     opt.value = p;
     const capability = providerCapabilities.get(p);
     const modeLabel = _settingsProviderModeLabel(capability) || 'Chat only';
-    opt.textContent = `${capability?.label || p} — ${modeLabel}`;
+    const shortLabel = capability?.label || p;
+    opt.textContent = shortLabel;
+    opt.title = `${shortLabel} — ${modeLabel}`;
     if (p === current) opt.selected = true;
     llmProviderSelect.appendChild(opt);
   }

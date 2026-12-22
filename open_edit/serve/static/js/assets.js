@@ -15,33 +15,49 @@ export function assetIcon(a) {
   return 'file';
 }
 
+function formatAspectRatio(w, h) {
+  if (!w || !h) return '';
+  const r = w / h;
+  if (Math.abs(r - 16 / 9) < 0.04) return '16:9';
+  if (Math.abs(r - 9 / 16) < 0.04) return '9:16';
+  if (Math.abs(r - 1) < 0.03) return '1:1';
+  if (Math.abs(r - 4 / 5) < 0.04) return '4:5';
+  if (Math.abs(r - 4 / 3) < 0.04) return '4:3';
+  return `${w}×${h}`;
+}
+
 export function renderAssets(assets, { onAddToTimeline } = {}) {
   const list = $('#assets-list');
   if (!list) return;
   list.innerHTML = '';
   if (!assets.length) {
-    list.appendChild(el('div', { class: 'empty-state' }, ['No assets yet.', el('br'), 'Upload one below.']));
+    list.appendChild(el('div', { class: 'empty-state' }, ['No media yet.', el('br'), 'Drop video, audio, or images below.']));
     return;
   }
   for (const a of assets) {
     const icon = assetIcon(a);
     const addBtn = el('button', {
-      class: 'btn btn-sm',
+      class: 'btn btn-ghost btn-xs',
       type: 'button',
       title: 'Add to track V1 at end',
-    }, ['Add']);
+    }, ['+ Add']);
     addBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       if (typeof onAddToTimeline === 'function') onAddToTimeline(a);
     });
-    const dur = fmtDuration(a.duration_s);
-    const res = (a.width && a.height) ? `${a.width}×${a.height}` : '';
-    const sub = [dur, res].filter(Boolean).join(' · ');
+    const dur = a.duration_s ? fmtDuration(a.duration_s) : '';
+    const ratio = formatAspectRatio(a.width, a.height);
+    const badges = [];
+    if (dur) badges.push(el('span', { class: 'asset-badge' }, [dur]));
+    if (ratio) {
+      const title = (a.width && a.height) ? `${a.width}×${a.height}` : ratio;
+      badges.push(el('span', { class: 'asset-badge asset-badge-ratio', title }, [ratio]));
+    }
     const card = el('div', { class: 'asset-card' }, [
       el('div', { class: 'asset-icon' }, [makeIcon(icon)]),
       el('div', { class: 'asset-meta' }, [
         el('div', { class: 'asset-filename', title: a.filename }, [a.filename]),
-        sub ? el('div', { class: 'asset-sub' }, [sub]) : null,
+        badges.length ? el('div', { class: 'asset-sub' }, badges) : null,
       ]),
       addBtn,
     ]);
