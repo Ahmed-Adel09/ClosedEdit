@@ -27,28 +27,31 @@ function divider(host, side, property, initial, min, max) {
   }); host.append(button);
 }
 document.addEventListener('DOMContentLoaded', () => {
-  divider(document.getElementById('left-panel'), 'left', '--studio-left', 240, 180, 480);
-  divider(document.getElementById('right-panel'), 'right', '--studio-right', 280, 240, 600);
-  divider(document.getElementById('timeline-panel'), 'timeline', '--studio-timeline', 190, 120, 500);
+  divider(document.getElementById('left-panel'), 'left', '--studio-left', 248, 196, 440);
+  divider(document.getElementById('right-panel'), 'right', '--studio-right', 320, 272, 600);
+  divider(document.getElementById('timeline-panel'), 'timeline', '--studio-timeline', 204, 132, 460);
   const dock = document.createElement('details'); dock.className = 'studio-ai-dock'; dock.open = true; dock.id = 'studio-ai-dock';
-  const heading = document.createElement('summary'); heading.textContent = 'AI editing'; dock.append(heading);
-  const hint = document.createElement('p'); hint.className = 'muted small'; hint.textContent = 'Select a clip or region, then describe the change.'; dock.append(hint);
+  const heading = document.createElement('summary'); heading.textContent = 'AI Director'; dock.append(heading);
+  const hint = document.createElement('p'); hint.className = 'muted small'; hint.textContent = 'Direct edits with your active brain or pin a note at the playhead.'; dock.append(hint);
   const summary = document.createElement('p'); summary.id = 'studio-ai-selection'; summary.setAttribute('role', 'status'); dock.append(summary);
-  const buttons = document.createElement('div'); buttons.className = 'studio-ai-actions';
-  const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'btn btn-secondary btn-xs'; copy.textContent = 'Copy for AI'; copy.id = 'studio-copy-context';
-  const inspect = document.createElement('button'); inspect.type = 'button'; inspect.className = 'btn btn-ghost btn-xs'; inspect.textContent = 'Inspect selection';
-  const context = document.createElement('pre'); context.className = 'studio-ai-context'; context.hidden = true;
-  const run = async copyText => { try { const result = await editingContext(); const text = JSON.stringify(result, null, 2); context.textContent = text;
-    if (copyText) { await navigator.clipboard.writeText(text); showToast('AI context copied.', 'success'); } else context.hidden = !context.hidden;
-  } catch (error) { showToast(error.message, 'warn'); } };
-  copy.addEventListener('click', () => run(true)); inspect.addEventListener('click', () => run(false)); buttons.append(copy, inspect); dock.append(buttons, context);
-  for (const id of ['chat-log', 'chat-status']) { const node = document.getElementById(id); if (node) dock.append(node); }
-  const row = document.querySelector('.chat-input-row'); if (row) dock.append(row);
+
+  const chatLog = document.getElementById('chat-log');
+  if (chatLog) dock.append(chatLog);
+  const statusRow = document.createElement('div');
+  statusRow.className = 'studio-ai-status-row agent-only';
+  for (const id of ['chat-status', 'verify-chip', 'cost-badge']) {
+    const node = document.getElementById(id);
+    if (node) statusRow.append(node);
+  }
+  if (statusRow.childElementCount) dock.append(statusRow);
+  const row = document.querySelector('.chat-input-row');
+  if (row) dock.append(row);
+
   const form = document.createElement('form'); form.className = 'editor-request-form'; form.id = 'editor-request-form';
-  const prompt = document.createElement('textarea'); prompt.id = 'editor-request'; prompt.rows = 3;
-  prompt.placeholder = 'Describe an edit at this time or in the selected region…';
+  const prompt = document.createElement('textarea'); prompt.id = 'editor-request'; prompt.rows = 3; prompt.dir = 'auto';
+  prompt.placeholder = 'Pin an edit instruction at this frame or region…';
   prompt.setAttribute('aria-label', 'AI edit instruction'); prompt.maxLength = 10000;
-  const save = document.createElement('button'); save.className = 'btn btn-primary btn-sm'; save.textContent = 'Save instruction'; save.type = 'submit';
+  const save = document.createElement('button'); save.className = 'btn btn-secondary btn-xs'; save.textContent = 'Save instruction'; save.type = 'submit';
   const saved = document.createElement('span'); saved.id = 'editor-request-status'; saved.setAttribute('role', 'status');
   form.append(prompt, save, saved);
   form.addEventListener('submit', async event => {
@@ -65,7 +68,16 @@ document.addEventListener('DOMContentLoaded', () => {
       selectMarks([id]); prompt.value = ''; saved.textContent = 'Saved · available to your AI agent';
     } catch (error) { showToast(error.message, 'error'); } finally { save.disabled = false; }
   });
-  dock.insertBefore(form, buttons);
+
+  const buttons = document.createElement('div'); buttons.className = 'studio-ai-actions';
+  const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'btn btn-secondary btn-xs'; copy.textContent = 'Copy for AI'; copy.id = 'studio-copy-context';
+  const inspect = document.createElement('button'); inspect.type = 'button'; inspect.className = 'btn btn-ghost btn-xs'; inspect.textContent = 'Inspect selection';
+  const context = document.createElement('pre'); context.className = 'studio-ai-context'; context.hidden = true;
+  const run = async copyText => { try { const result = await editingContext(); const text = JSON.stringify(result, null, 2); context.textContent = text;
+    if (copyText) { await navigator.clipboard.writeText(text); showToast('AI context copied.', 'success'); } else context.hidden = !context.hidden;
+  } catch (error) { showToast(error.message, 'warn'); } };
+  copy.addEventListener('click', () => run(true)); inspect.addEventListener('click', () => run(false)); buttons.append(copy, inspect);
+  dock.append(form, buttons, context);
   document.getElementById('right-panel').prepend(dock);
   document.getElementById('library-view')?.addEventListener('change', event => {
     document.querySelector(`.tab[data-tab="${event.target.value}"]`)?.click();

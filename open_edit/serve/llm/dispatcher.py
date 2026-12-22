@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import traceback
 from collections.abc import AsyncIterator
@@ -199,6 +200,7 @@ async def stream_chat(
     # broken project config never wedges the chat.
     project_provider: str | None = None
     project_model: str | None = None
+    project_base_url: str | None = None
     resolved = effective_provider(project_path)
     if resolved != _provider():
         project_provider = resolved
@@ -212,6 +214,7 @@ async def stream_chat(
                 from ..llm_config import load_llm_config
                 cfg = load_llm_config(proj_dir)
                 project_model = cfg.model
+                project_base_url = cfg.base_url or None
             except Exception:
                 pass  # fall back to env on any error (parse, validation, etc.)
 
@@ -223,7 +226,9 @@ async def stream_chat(
         yield {"type": "error", "message": str(exc)}
         return
 
-    model = project_model or _model()
+    env_model = os.environ.get("OPEN_EDIT_LLM_MODEL", "").strip()
+    model = project_model or env_model or spec.default_model or _model()
+    effective_base_url = project_base_url if spec.supports_custom_base_url else None
 
     max_retries = 2
     for attempt in range(max_retries + 1):
@@ -235,6 +240,12 @@ async def stream_chat(
                 async for ev in spec.stream(
                     messages, tools, system, model,
                     session_id=session_id, project_path=project_path,
+                ):
+                    events_yielded += 1
+                    yield ev
+            elif spec.supports_custom_base_url and effective_base_url:
+                async for ev in spec.stream(
+                    messages, tools, system, model, base_url=effective_base_url,
                 ):
                     events_yielded += 1
                     yield ev

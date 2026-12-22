@@ -1,17 +1,26 @@
 """Load harness-facing skill markdown for MCP and other agent hosts.
 
-Canonical files live in the repo ``skills/`` directory (override with
-``OPEN_EDIT_SKILLS_DIR``). Packaged installs may also ship copies under
-``open_edit/harness_skills/``.
+Delegates discovery and frontmatter parsing to :mod:`open_edit.skills` so
+both MCP hosts and the built-in agent share one unified registry covering:
+- built-in packaged skills in ``open_edit/harness_skills/`` (or ``OPEN_EDIT_SKILLS_DIR``)
+- user-installed playbooks in ``~/.closededit/skills/`` (or ``CLOSEDEDIT_SKILLS_DIR``)
 """
 from __future__ import annotations
 
-import os
+from collections.abc import Mapping
 from functools import lru_cache
-from importlib import resources
 from pathlib import Path
 
-# Stem → filename (without path)
+from open_edit.skills.registry import (
+    SkillRecord,
+    builtin_skills_dir,
+    discover_skills,
+    is_valid_skill_name,
+    list_skills,
+    load_skill_text,
+)
+
+# Stem → filename for built-in legacy reference skills (retained for back-compat).
 SKILL_FILES: dict[str, str] = {
     "open-edit-mcp": "open-edit-mcp.md",
     "open-edit-mcp-reference": "open-edit-mcp-reference.md",
@@ -24,10 +33,13 @@ SKILL_FILES: dict[str, str] = {
     "style-memory": "style-memory.md",
     "review-notes": "review-notes.md",
     "asset_catalog_guide": "asset_catalog_guide.md",
+    "reels-retention-cut": "reels-retention-cut.md",
+    "motion-explainer": "motion-explainer.md",
+    "brand-graphic-pack": "brand-graphic-pack.md",
     "README": "README.md",
 }
 
-# Exposed over MCP resources / prompts (keep the set useful for hosts).
+# Built-in stems exposed over MCP resources by default (plus any dynamic user skills).
 MCP_SKILL_STEMS: tuple[str, ...] = (
     "open-edit-mcp",
     "open-edit-mcp-reference",
@@ -40,90 +52,66 @@ MCP_SKILL_STEMS: tuple[str, ...] = (
     "qc-standards",
     "freeform_and_effects",
     "asset_catalog_guide",
+    "reels-retention-cut",
+    "motion-explainer",
+    "brand-graphic-pack",
 )
 
 RESOURCE_URI_PREFIX = "open-edit://skills/"
 
 
-def skills_dir(env: dict[str, str] | None = None) -> Path | None:
-    """Resolve the harness skills directory, or None if not found."""
-    environ = env if env is not None else os.environ
-    override = (environ.get("OPEN_EDIT_SKILLS_DIR") or "").strip()
-    if override:
-        path = Path(override).expanduser().resolve()
-        return path if path.is_dir() else None
+def skills_dir(env: Mapping[str, str] | None = None) -> Path | None:
+    """Resolve the built-in harness skills directory, or None if not found."""
+    return builtin_skills_dir(env=env)
 
-    # Walk up from this file looking for repo-root skills/open-edit-mcp.md
-    here = Path(__file__).resolve()
-    for parent in [here.parent, *here.parents]:
-        candidate = parent / "skills"
-        if (candidate / "open-edit-mcp.md").is_file():
-            return candidate.resolve()
-        # open_edit/ package sibling: .../open_edit/../skills
-        sibling = parent.parent / "skills"
-        if (sibling / "open-edit-mcp.md").is_file():
-            return sibling.resolve()
 
-    # Packaged data: open_edit/harness_skills/ (ships with the wheel)
-    packaged = Path(__file__).resolve().parent.parent / "harness_skills"
-    if (packaged / "open-edit-mcp.md").is_file():
-        return packaged
-
-    try:
-        root = resources.files("open_edit.harness_skills")
-        marker = root.joinpath("open-edit-mcp.md")
-        if marker.is_file():
-            return Path(str(root))
-    except (TypeError, ModuleNotFoundError, AttributeError, OSError):
-        pass
-
+def skill_path(stem: str, env: Mapping[str, str] | None = None) -> Path | None:
+    """Return path to a discovered built-in or user skill file by stem, or None."""
+    if not is_valid_skill_name(stem):
+        return None
+    record = discover_skills(env=env).get(stem.strip())
+    if record is not None:
+        return record.path
+    if stem == "README":
+        root = builtin_skills_dir(env=env)
+        if root is not None:
+            readme = root / "README.md"
+            if readme.is_file():
+                return readme
     return None
 
 
-def skill_path(stem: str, env: dict[str, str] | None = None) -> Path | None:
-    """Return path to a skill file by stem, or None."""
-    filename = SKILL_FILES.get(stem)
-    if not filename:
-        return None
-    root = skills_dir(env=env)
-    if root is None:
-        return None
-    path = root / filename
-    return path if path.is_file() else None
+def load_skill(stem: str, env: Mapping[str, str] | None = None) -> str:
+    """Load skill markdown by validated stem. Raises ValueError or FileNotFoundError."""
+    return load_skill_text(stem, include_frontmatter=True, env=env)
 
 
-def load_skill(stem: str, env: dict[str, str] | None = None) -> str:
-    """Load skill markdown by stem. Raises FileNotFoundError if missing."""
-    path = skill_path(stem, env=env)
-    if path is None:
-        raise FileNotFoundError(
-            f"harness skill {stem!r} not found "
-            f"(set OPEN_EDIT_SKILLS_DIR or install package skills)"
-        )
-    return path.read_text(encoding="utf-8")
+def list_skill_stems(env: Mapping[str, str] | None = None) -> list[str]:
+    """Return sorted stems of all discovered built-in and user skills."""
+    return [rec.name for rec in list_skills(env=env)]
 
 
-def list_skill_stems(env: dict[str, str] | None = None) -> list[str]:
-    """Stems present on disk (intersection with known SKILL_FILES)."""
-    root = skills_dir(env=env)
-    if root is None:
-        return []
-    found: list[str] = []
-    for stem, filename in SKILL_FILES.items():
-        if (root / filename).is_file():
-            found.append(stem)
-    return found
+def list_mcp_skills(env: Mapping[str, str] | None = None) -> list[SkillRecord]:
+    """Return all built-in + user skills exposed as MCP resources."""
+    return list_skills(env=env)
 
 
 def resource_uri(stem: str) -> str:
     return f"{RESOURCE_URI_PREFIX}{stem}"
 
 
-def stem_from_uri(uri: str) -> str | None:
+def stem_from_uri(uri: str, env: Mapping[str, str] | None = None) -> str | None:
+    """Extract a safe, known skill stem from an ``open-edit://skills/<name>`` URI."""
     if not uri.startswith(RESOURCE_URI_PREFIX):
         return None
-    stem = uri[len(RESOURCE_URI_PREFIX) :].strip("/")
-    return stem if stem in SKILL_FILES else None
+    stem = uri[len(RESOURCE_URI_PREFIX) :]
+    if stem.endswith("/"):
+        stem = stem[:-1]
+    if not is_valid_skill_name(stem):
+        return None
+    if stem in SKILL_FILES or stem in discover_skills(env=env):
+        return stem
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -136,5 +124,7 @@ def mcp_instructions() -> str:
         "Apply edits with edit_project or trusted run_script; use expected_revision for "
         "atomic batches and keep Undo/Redo. The engine handles previews and final exports. "
         "Render jobs are asynchronous; poll or cancel by job_id. "
-        "Detailed guides are optional MCP resources under " + RESOURCE_URI_PREFIX + "."
+        "Detailed guides and Director Playbooks are MCP resources under "
+        + RESOURCE_URI_PREFIX
+        + "."
     )

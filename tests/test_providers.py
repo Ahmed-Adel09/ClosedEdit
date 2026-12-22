@@ -15,7 +15,18 @@ from open_edit.serve.providers import (
 
 def test_all_known_providers_registered():
     names = {p.name for p in PROVIDERS.values()}
-    assert names == {"anthropic", "openai", "opencode", "antigravity", "jcode"}
+    assert names == {
+        "anthropic",
+        "openai",
+        "gemini",
+        "openrouter",
+        "deepseek",
+        "ollama",
+        "openai_compatible",
+        "opencode",
+        "antigravity",
+        "jcode",
+    }
 
 
 def test_resolve_provider_known():
@@ -57,14 +68,38 @@ def test_jcode_is_hidden():
 def test_visible_providers_excludes_hidden():
     visible = {s.name for s in list_visible_providers()}
     assert "jcode" not in visible
-    assert "anthropic" in visible
-    assert "openai" in visible
+    for expected in (
+        "anthropic",
+        "openai",
+        "gemini",
+        "openrouter",
+        "deepseek",
+        "ollama",
+        "openai_compatible",
+    ):
+        assert expected in visible
 
 
 def test_provider_default_model():
     assert provider_default_model("anthropic") == "claude-sonnet-4-5"
     assert provider_default_model("openai") == "gpt-4o"
+    assert provider_default_model("gemini") == "gemini-2.5-flash"
+    assert provider_default_model("openrouter") == "anthropic/claude-sonnet-4"
+    assert provider_default_model("deepseek") == "deepseek-chat"
+    assert provider_default_model("ollama") == "qwen2.5-vl"
+    assert provider_default_model("openai_compatible") == "local-model"
     assert provider_default_model("unknown") == ""
+
+
+def test_all_sdk_providers_support_custom_model():
+    for spec in PROVIDERS.values():
+        if spec.transport == "sdk":
+            assert spec.supports_custom_model is True, spec.name
+
+
+def test_only_custom_endpoint_providers_allow_custom_base_url():
+    allowed = {s.name for s in PROVIDERS.values() if s.supports_custom_base_url}
+    assert allowed == {"ollama", "openai_compatible"}
 
 
 def test_provider_model_endpoint_handles_all_providers():

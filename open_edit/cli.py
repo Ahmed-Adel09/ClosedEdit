@@ -673,6 +673,94 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return mcp_main(argv)
 
 
+def _safe_stdout_write(text: str) -> None:
+    """Write UTF-8 text cleanly even when a Windows console defaults to cp1252."""
+    try:
+        sys.stdout.write(text)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout.buffer.write(text.encode("utf-8"))
+            sys.stdout.buffer.flush()
+        else:
+            sys.stdout.write(text.encode(enc, errors="replace").decode(enc, errors="replace"))
+
+
+def cmd_skills_list(args: argparse.Namespace) -> int:
+    """List discovered built-in and user-installed skills / playbooks."""
+    from open_edit.skills import list_skills
+
+    records = list_skills(
+        category=getattr(args, "category", None),
+        source=getattr(args, "source", None),
+    )
+    if getattr(args, "json", False):
+        _safe_stdout_write(
+            json.dumps([r.to_dict() for r in records], indent=2, ensure_ascii=False) + "\n"
+        )
+        return 0
+    if not records:
+        _safe_stdout_write("No skills found.\n")
+        return 0
+    lines: list[str] = []
+    for rec in records:
+        src = f"{rec.source}*" if rec.overrides_builtin else rec.source
+        qc = "qc" if rec.qc_required else "-"
+        lines.append(f"{rec.name:<26} {rec.category:<10} {src:<8} {qc:<3} {rec.description}")
+    _safe_stdout_write("\n".join(lines) + "\n")
+    return 0
+
+
+def cmd_skills_show(args: argparse.Namespace) -> int:
+    """Display one skill or Director Playbook by validated name."""
+    from open_edit.skills import get_skill, validate_skill_name
+
+    try:
+        clean_name = validate_skill_name(args.name)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    rec = get_skill(clean_name)
+    if rec is None:
+        print(f"error: skill not found: {clean_name!r}", file=sys.stderr)
+        return 2
+
+    if getattr(args, "json", False):
+        _safe_stdout_write(
+            json.dumps(rec.to_dict(include_body=True), indent=2, ensure_ascii=False) + "\n"
+        )
+        return 0
+    if getattr(args, "raw", False):
+        content = rec.raw
+    else:
+        header = [
+            f"Name: {rec.name}",
+            f"Category: {rec.category}  Source: {rec.source}"
+            + (" (overrides builtin)" if rec.overrides_builtin else ""),
+            f"QC Required: {'yes' if rec.qc_required else 'no'}",
+        ]
+        if rec.aspect_ratios:
+            header.append(f"Aspect Ratios: {', '.join(rec.aspect_ratios)}")
+        if rec.triggers:
+            header.append(f"Triggers: {', '.join(rec.triggers)}")
+        if rec.required_tools:
+            header.append(f"Required Tools: {', '.join(rec.required_tools)}")
+        header.append(f"Path: {rec.path}")
+        content = "\n".join(header) + "\n\n" + rec.body
+    if not content.endswith("\n"):
+        content += "\n"
+    _safe_stdout_write(content)
+    return 0
+
+
+def cmd_skills(args: argparse.Namespace) -> int:
+    """Dispatch `skills` subcommands (defaults to listing skills)."""
+    if getattr(args, "skills_cmd", None) == "show":
+        return cmd_skills_show(args)
+    return cmd_skills_list(args)
+
+
 def _version() -> str:
     try:
         return metadata.version("open_edit")
@@ -912,6 +1000,46 @@ def main(argv: list[str] | None = None) -> int:
              "Defaults to OPEN_EDIT_PROJECT.",
     )
     p_mcp.set_defaults(func=cmd_mcp)
+
+    p_skills = sub.add_parser(
+        "skills",
+        help="List and inspect built-in Director Playbooks and user skills.",
+    )
+    skills_sub = p_skills.add_subparsers(dest="skills_cmd")
+
+    p_skills_list = skills_sub.add_parser("list", help="List available skills and playbooks")
+    p_skills_list.add_argument(
+        "--category",
+        default=None,
+        help="Filter by skill category (e.g. playbook, reference, user)",
+    )
+    p_skills_list.add_argument(
+        "--source",
+        choices=["builtin", "user"],
+        default=None,
+        help="Filter by skill source",
+    )
+    p_skills_list.add_argument(
+        "--json",
+        action="store_true",
+        help="Output skill metadata as JSON",
+    )
+    p_skills_list.set_defaults(func=cmd_skills_list)
+
+    p_skills_show = skills_sub.add_parser("show", help="Show a skill or Director Playbook by name")
+    p_skills_show.add_argument("name", help="Skill name (e.g. reels-retention-cut)")
+    p_skills_show.add_argument(
+        "--raw",
+        action="store_true",
+        help="Print raw Markdown including YAML frontmatter",
+    )
+    p_skills_show.add_argument(
+        "--json",
+        action="store_true",
+        help="Output skill metadata and body as JSON",
+    )
+    p_skills_show.set_defaults(func=cmd_skills_show)
+    p_skills.set_defaults(func=cmd_skills)
 
     args = parser.parse_args(argv)
     if args.version:

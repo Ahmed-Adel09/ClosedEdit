@@ -37,7 +37,7 @@ export function clearChatLog() {
     log.appendChild(el('div', { class: 'empty-state' }, [
       el('div', { class: 'welcome-title' }, [`Ready to edit ${name}`]),
       el('div', { class: 'welcome-sub' }, [
-        'Ask your AI video editor to cut, trim, overlay, or render — edits apply to this project.',
+        'Ask ClosedEdit to cut, caption, style, or render — edits apply directly to this project.',
       ]),
       el('div', { class: 'prompt-chips-container' }, [
         el('div', { class: 'prompt-chip', 'data-prompt': 'Cut dead air and silent pauses from the video' }, 'Cut silences'),
@@ -62,14 +62,14 @@ function ensureChatPlaceholderGone() {
 
 export function appendUserMessage(text) {
   ensureChatPlaceholderGone();
-  const msg = el('div', { class: 'msg msg-user' }, [text]);
+  const msg = el('div', { class: 'msg msg-user', dir: 'auto' }, [text]);
   $('#chat-log').appendChild(msg);
   scrollChatToBottom();
 }
 
 export function startAssistantMessage() {
   ensureChatPlaceholderGone();
-  const msg = el('div', { class: 'msg msg-bot' }, []);
+  const msg = el('div', { class: 'msg msg-bot', dir: 'auto' }, []);
   $('#chat-log').appendChild(msg);
   state.pendingAssistantMsg = msg;
   state.pendingToolCards.clear();
@@ -310,7 +310,7 @@ export function appendRenderEvent(path, mode) {
 }
 
 export function appendErrorMessage(message) {
-  const msg = el('div', { class: 'msg msg-error' }, [`Error: ${message}`]);
+  const msg = el('div', { class: 'msg msg-error', dir: 'auto' }, [`Error: ${message}`]);
   $('#chat-log').appendChild(msg);
   scrollChatToBottom();
 }

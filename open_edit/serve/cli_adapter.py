@@ -252,28 +252,23 @@ class _JCodeAdapter(_BaseCLIAdapter):
                 yield {"type": "text_delta", "text": jcode_text}
 
 
-class _AnthropicAdapter(_BaseCLIAdapter):
-    """SDK adapter stub for model discovery. No CLI binary involved."""
-    name = "anthropic"
+class _SDKStubAdapter(_BaseCLIAdapter):
+    """SDK adapter stub for model discovery and capability queries.
+
+    No CLI binary is involved; every SDK provider registered in
+    ``providers.py`` automatically gets a stub here.
+    """
+
     default_timeout_s = 120
+
+    def __init__(self, provider_name: str) -> None:
+        self.name = provider_name
 
     def manages_own_auth(self) -> bool:
         return False
 
     def build_command(self, **kwargs) -> list[str]:
-        raise NotImplementedError("anthropic is an SDK provider, not a CLI adapter")
-
-
-class _OpenAIAdapter(_BaseCLIAdapter):
-    """SDK adapter stub for model discovery. No CLI binary involved."""
-    name = "openai"
-    default_timeout_s = 120
-
-    def manages_own_auth(self) -> bool:
-        return False
-
-    def build_command(self, **kwargs) -> list[str]:
-        raise NotImplementedError("openai is an SDK provider, not a CLI adapter")
+        raise NotImplementedError(f"{self.name} is an SDK provider, not a CLI adapter")
 
 
 class _AntigravityAdapter(_BaseCLIAdapter):
@@ -308,19 +303,29 @@ class _AntigravityAdapter(_BaseCLIAdapter):
 
 
 _ADAPTERS: dict[str, CLIAdapter] = {
-    "anthropic": _AnthropicAdapter(),
-    "openai": _OpenAIAdapter(),
     "opencode": _OpenCodeAdapter(),
     "jcode": _JCodeAdapter(),
     "antigravity": _AntigravityAdapter(),
 }
 
 
+def _sync_sdk_adapters() -> None:
+    """Ensure every SDK provider registered in ``providers.py`` has a stub."""
+    from .providers import PROVIDERS
+
+    for name, spec in PROVIDERS.items():
+        if spec.transport == "sdk" and name not in _ADAPTERS:
+            _ADAPTERS[name] = _SDKStubAdapter(name)
+
+
 def get_adapter(name: str) -> CLIAdapter:
     """Look up an adapter by name. Raises ``KeyError`` on unknown."""
+    if name not in _ADAPTERS:
+        _sync_sdk_adapters()
     return _ADAPTERS[name]
 
 
 def list_adapters() -> list[str]:
     """Return the names of all registered adapters (sorted)."""
+    _sync_sdk_adapters()
     return sorted(_ADAPTERS.keys())

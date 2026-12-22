@@ -85,18 +85,16 @@ def compute_anthropic_cost(
 # ---------------------------------------------------------------------------
 
 def compute_openai_cost(
-    usage: dict[str, Any], model: str,
+    usage: dict[str, Any], model: str, provider: str = "openai",
 ) -> tuple[int, float] | None:
-    """Compute (turn_tokens, turn_cost_usd) for one OpenAI call.
+    """Compute (turn_tokens, turn_cost_usd) for one OpenAI-compatible call.
 
     ``usage`` is the ``chunk.usage`` object (final chunk only — the
     OpenAI streaming response carries usage on the last chunk). The
     wire shape is ``prompt_tokens`` / ``completion_tokens``, with an
-    optional ``prompt_tokens_details.cached_tokens`` (informational;
-    we don't discount because the shipped pricing for gpt-4o/gpt-4o-mini
-    doesn't expose a separate cache rate).
+    optional ``prompt_tokens_details.cached_tokens``.
     """
-    rates = lookup_pricing("openai", model)
+    rates = lookup_pricing(provider, model)
     if rates is None:
         return None
     inp = int(usage.get("prompt_tokens", 0) or 0)

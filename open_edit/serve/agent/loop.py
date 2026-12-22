@@ -226,6 +226,18 @@ async def _run_agent_turn(
     except KeyError:
         provider_spec = None
 
+    active_model_caps = None
+    try:
+        from ..llm_config import load_llm_config
+        from ..providers import resolve_model_capabilities
+
+        llm_cfg = load_llm_config(project_path)
+        active_model_caps = resolve_model_capabilities(
+            llm_cfg.model, provider=provider_name,
+        )
+    except Exception:
+        active_model_caps = None
+
     # Chat-only providers may answer questions, but cannot truthfully claim
     # to edit a project. Never expose mutation schemas to them and reject a
     # non-conforming provider's tool event before it can reach the executor.
@@ -454,7 +466,11 @@ async def _run_agent_turn(
                     failure_counts[fail_key] = failure_counts.get(fail_key, 0) + 1
                 yield {"type": "tool_result", "id": tu["id"], "name": tool_name, "result": result}
                 image = None
-                if tool_name == 'query_project' and tool_input.get('query') in {'inspect_media', 'get_timeline_view'}:
+                if (
+                    tool_name == 'query_project'
+                    and tool_input.get('query') in {'inspect_media', 'get_timeline_view'}
+                    and (active_model_caps is None or active_model_caps.supports_vision)
+                ):
                     from open_edit.kernel.media_context import query_image
                     image = query_image(result, tool_input, Path(project_path))
                 tool_result_messages.append(_build_tool_result_message(tu["id"], result, image))
