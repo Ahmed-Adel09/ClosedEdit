@@ -157,18 +157,18 @@ async def _stream_openai_compatible(
     base_url: str | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """OpenAI-compatible streaming for any registered OpenAI-format provider."""
+    # Import the openai SDK before checking API keys so environments missing
+    # the optional package surface a clean install error even with no key set.
+    import openai  # type: ignore
+
     from ..providers import PROVIDERS
 
     spec = PROVIDERS.get(provider_name)
-    # Check API key before importing openai so missing-key errors surface
-    # clearly instead of being shadowed by an ImportError.
     resolved_key = _api_key(provider_name)
     if not resolved_key:
         # The OpenAI Python SDK requires a non-empty api_key string even for
         # keyless local endpoints like Ollama or LM Studio.
         resolved_key = "ollama" if provider_name == "ollama" else "not-needed"
-
-    import openai  # type: ignore
 
     client_kwargs: dict[str, Any] = {"api_key": resolved_key}
     if provider_name != "openai":
